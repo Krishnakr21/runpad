@@ -2,6 +2,7 @@
   "name": "runpad",
   "version": "0.1.0",
   "description": "A shared code pad: write and run code together in 11 languages",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "engines": {

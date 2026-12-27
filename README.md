@@ -77,3 +77,11 @@ RunPad needs a host that keeps a Node.js process running and supports WebSockets
 - Start: `npm start`
 - Health check: `/healthz`
 - Environment: `DATABASE_URL`, and optionally the Google settings in `.env.example`
+
+## Contributing
+
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to start.
+
+## License
+
+[MIT](LICENSE)
