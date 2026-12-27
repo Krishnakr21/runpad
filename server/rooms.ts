@@ -4,7 +4,7 @@ import type { WebSocket } from 'ws';
 import * as awareness from 'y-protocols/awareness';
 import * as sync from 'y-protocols/sync';
 import * as Y from 'yjs';
-import type { Store } from './store.ts';
+import type { PadInfo, Store } from './store.ts';
 
 // Message types used by the y-websocket client.
 const SYNC = 0;
@@ -38,6 +38,7 @@ class Room {
   readonly #doc = new Y.Doc();
   readonly #cursors = new awareness.Awareness(this.#doc);
   #unsaved = false;
+  #discarded = false;
   #timer: NodeJS.Timeout | undefined;
 
   constructor(id: string, store: Store, limits: Limits, state: Uint8Array | null) {
@@ -97,7 +98,7 @@ class Room {
   async save(): Promise<boolean> {
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    if (!this.#unsaved) return true;
+    if (!this.#unsaved || this.#discarded) return true;
 
     const state = Y.encodeStateAsUpdate(this.#doc);
     if (state.length > this.#limits.maxStateBytes) {
@@ -109,7 +110,7 @@ class Room {
     // Cleared first, so an edit made while saving is saved next time.
     this.#unsaved = false;
     try {
-      await this.#store.save(this.#id, state);
+      await this.#store.save(this.#id, state, this.#info());
       return !this.#unsaved;
     } catch (error) {
       console.error(`Could not save pad ${this.#id}:`, error);
@@ -119,10 +120,26 @@ class Room {
     }
   }
 
+  /** Closes a deleted pad for everyone, without saving it again. */
+  discard() {
+    this.#discarded = true;
+    for (const socket of this.clients.keys()) socket.close(4010, 'This pad was deleted');
+  }
+
   destroy() {
     clearTimeout(this.#timer);
     this.#cursors.destroy();
     this.#doc.destroy();
+  }
+
+  // Copied out of the document, for the list of files.
+  #info(): PadInfo {
+    const info = this.#doc.getMap('info');
+    const text = (key: string, fallback: string) => {
+      const value = info.get(key); // Anyone in the pad can set this to anything.
+      return typeof value === 'string' ? value.replaceAll('\0', '').trim().slice(0, 80) || fallback : fallback;
+    };
+    return { name: text('name', 'Untitled'), language: text('language', 'python') };
   }
 
   #cursorMessage(ids: number[]) {
@@ -138,7 +155,7 @@ class Room {
 }
 
 export class Rooms {
-  readonly #rooms = new Map<string, Promise<Room>>();
+  readonly #rooms = new Map<string, Promise<Room | null>>();
   readonly #store: Store;
   readonly #limits: Limits;
 
@@ -151,9 +168,18 @@ export class Rooms {
     return this.#rooms.size;
   }
 
+  /** Saves a pad now, if it is open. */
+  async save(id: string) {
+    await (await this.#rooms.get(id))?.save();
+  }
+
+  async discard(id: string) {
+    (await this.#rooms.get(id))?.discard();
+  }
+
   async join(id: string, socket: WebSocket) {
     socket.pause(); // Hold early messages until the pad has loaded.
-    let room: Room;
+    let room: Room | null;
     try {
       room = await this.#open(id);
     } catch (error) {
@@ -163,6 +189,7 @@ export class Rooms {
       return;
     }
     socket.resume();
+    if (!room) return socket.close(4010, 'This pad was deleted');
     if (socket.readyState !== socket.OPEN) return void this.#closeIfEmpty(id, room);
     if (room.clients.size >= this.#limits.maxClients) {
       return socket.close(4008, 'This pad is full');
@@ -183,20 +210,21 @@ export class Rooms {
   }
 
   async saveAll() {
-    await Promise.all([...this.#rooms.values()].map(async (room) => (await room).save()));
+    await Promise.all([...this.#rooms.values()].map(async (room) => (await room)?.save()));
   }
 
-  async #open(id: string): Promise<Room> {
+  async #open(id: string): Promise<Room | null> {
     for (;;) {
       let pending = this.#rooms.get(id);
       if (!pending) {
         pending = this.#store
           .load(id)
-          .then((state) => new Room(id, this.#store, this.#limits, state));
+          .then((state) => (state === 'deleted' ? null : new Room(id, this.#store, this.#limits, state)));
         this.#rooms.set(id, pending);
-        pending.catch(() => this.#rooms.delete(id));
+        pending.then((room) => room ?? this.#rooms.delete(id), () => this.#rooms.delete(id));
       }
       const room = await pending;
+      if (!room) return null;
       // The last person may have left, and closed the room, while we waited.
       if (this.#rooms.get(id) === pending) return room;
     }

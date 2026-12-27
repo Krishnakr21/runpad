@@ -1,36 +1,8 @@
-import { connect, type AddressInfo } from 'node:net';
-import { afterEach, expect, it, vi } from 'vitest';
+import { connect } from 'node:net';
+import { expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
-import { createApp } from '../server/index.ts';
-import { defaultLimits } from '../server/rooms.ts';
-import { memoryStore, type Store } from '../server/store.ts';
-
-const PAD = 'abcdefgh12345678';
-const cleanup: (() => unknown)[] = [];
-afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-});
-
-async function start(store: Store = memoryStore(), limits = {}) {
-  const app = createApp(store, { ...defaultLimits, saveDelayMs: 20, ...limits });
-  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-  const url = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}/ws`;
-  cleanup.push(() => app.close());
-
-  const join = (pad = PAD) => {
-    const doc = new Y.Doc();
-    const provider = new WebsocketProvider(url, pad, doc, {
-      WebSocketPolyfill: WebSocket as never,
-      disableBc: true,
-    });
-    cleanup.push(() => provider.destroy());
-    const synced = new Promise((resolve) => provider.once('sync', resolve));
-    return { doc, provider, synced, text: doc.getText('code') };
-  };
-  return { app, url, join };
-}
+import { PAD, closeCode, memoryStore, start } from './helpers.ts';
 
 it('merges edits made at the same moment, without losing either', async () => {
   const { join } = await start();
@@ -71,7 +43,7 @@ it('brings a pad back after everyone leaves, and frees its memory', async () => 
 
 it('saves unsaved edits when the server shuts down', async () => {
   const store = memoryStore();
-  const { app, join } = await start(store, { saveDelayMs: 60_000 });
+  const { app, join } = await start({ store, limits: { saveDelayMs: 60_000 } });
   const client = join();
   const watcher = join();
   await Promise.all([client.synced, watcher.synced]);
@@ -88,7 +60,7 @@ it('tries again when saving fails, even after everyone has left', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const store = memoryStore();
   const save = vi.spyOn(store, 'save').mockRejectedValueOnce(new Error('database down'));
-  const { app, join } = await start(store);
+  const { app, join } = await start({ store });
   const client = join();
   await client.synced;
   client.text.insert(0, 'keep me');
@@ -112,18 +84,15 @@ it("removes a person's cursor when they leave", async () => {
   await vi.waitFor(() => expect(names()).not.toContain('Ana'));
 });
 
-const closeCode = (socket: WebSocket) =>
-  new Promise<number>((resolve) => socket.once('close', resolve));
-
 it('turns people away when a pad is full', async () => {
-  const { url, join } = await start(undefined, { maxClients: 1 });
+  const { url, join } = await start({ limits: { maxClients: 1 } });
   await join().synced;
   expect(await closeCode(new WebSocket(`${url}/${PAD}`))).toBe(4008);
 });
 
 it('does not save a pad that grows past the limit', async () => {
   const store = memoryStore();
-  const { url, join } = await start(store, { maxStateBytes: 2000 });
+  const { url, join } = await start({ store, limits: { maxStateBytes: 2000 } });
   const small = join();
   await small.synced;
   small.text.insert(0, 'fine');
@@ -163,8 +132,7 @@ it('survives broken messages and rejects bad pad ids', async () => {
 });
 
 it('survives malformed addresses and connections that drop at once', async () => {
-  const { app, join } = await start();
-  const { port } = app.server.address() as AddressInfo;
+  const { port, join } = await start();
   const headers = 'Host: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';
   const answer = await new Promise<string>((resolve, reject) => {
     const socket = connect(port, '127.0.0.1', () => socket.write(`GET // HTTP/1.1\r\n${headers}`));

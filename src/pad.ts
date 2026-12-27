@@ -1,11 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
-import type { Language, Outcome } from './runner.ts';
+import { LANGUAGES, isLanguage, type Language } from './languages.ts';
+import type { Result } from './runner.ts';
 
-export interface SharedRun {
+export interface SharedRun extends Result {
   text: string;
-  outcome: Outcome;
   by: string;
 }
 export interface Person {
@@ -13,18 +13,13 @@ export interface Person {
   name: string;
   color: string;
 }
-export type Status = 'connecting' | 'connected' | 'full' | 'too-large';
+export type Status = 'connecting' | 'connected' | 'full' | 'too-large' | 'deleted';
 
-/** The id is the only key to a pad, so it has to be impossible to guess. */
-export function newPadId(): string {
-  const letters = 'abcdefghijklmnopqrstuvwxyz234567';
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => letters[n % 32]).join('');
-}
+// Codes the server closes a connection with when trying again would not help.
+const CLOSED: Record<number, Status> = { 4008: 'full', 4009: 'too-large', 4010: 'deleted' };
 
 export class Pad {
   readonly doc = new Y.Doc();
-  readonly code = this.doc.getText('code');
-  readonly undo = new Y.UndoManager(this.code);
   readonly provider: WebsocketProvider;
   status: Status = 'connecting';
   readonly #info = this.doc.getMap<unknown>('info');
@@ -35,25 +30,42 @@ export class Pad {
     const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
     this.provider = new WebsocketProvider(url, id, this.doc);
     this.provider.on('status', ({ status }) => {
-      if (this.status === 'full' || this.status === 'too-large') return;
+      if (Object.values(CLOSED).includes(this.status)) return;
       this.status = status === 'connected' ? 'connected' : 'connecting';
       this.#changed();
     });
     this.provider.on('connection-close', (event) => {
-      if (event?.code !== 4008 && event?.code !== 4009) return;
-      this.status = event.code === 4008 ? 'full' : 'too-large';
-      this.provider.shouldConnect = false; // Trying again would not help.
+      const reason = CLOSED[event?.code ?? 0];
+      if (!reason) return;
+      this.status = reason;
+      this.provider.shouldConnect = false;
       this.#changed();
     });
-    this.#info.observe(() => this.#changed());
+    this.#addTemplate();
+    this.#info.observe(() => {
+      this.#addTemplate();
+      this.#changed();
+    });
     this.provider.awareness.on('change', () => this.#changed());
   }
 
   get language(): Language {
-    return this.#info.get('language') === 'javascript' ? 'javascript' : 'python';
+    const language = this.#info.get('language');
+    return isLanguage(language) ? language : 'python';
   }
   set language(language: Language) {
     this.#info.set('language', language);
+  }
+  /** Each language has its own code, so switching back and forth loses nothing. */
+  get code(): Y.Text {
+    return this.doc.getText(`code:${this.language}`);
+  }
+  get name(): string {
+    const name = this.#info.get('name');
+    return typeof name === 'string' ? name : 'Untitled';
+  }
+  set name(name: string) {
+    this.#info.set('name', name);
   }
   get lastRun() {
     return this.#info.get('run') as SharedRun | undefined;
@@ -83,6 +95,19 @@ export class Pad {
   destroy() {
     this.provider.destroy();
     this.doc.destroy();
+  }
+  /**
+   * Adds the starter code of the current language. Every browser makes exactly
+   * the same edit, with the same author id, so Yjs counts it only once. It also
+   * stays gone after someone deletes it.
+   */
+  #addTemplate() {
+    const { template, templateId } = LANGUAGES[this.language];
+    const source = new Y.Doc();
+    source.clientID = templateId;
+    source.getText(`code:${this.language}`).insert(0, template);
+    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(source), 'template');
+    source.destroy();
   }
   #changed() {
     this.#version++;

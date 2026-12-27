@@ -1,14 +1,16 @@
 # RunPad
 
-A shared code pad. Open a link, write Python or JavaScript together, and run it in the browser.
+A shared code pad. Open a link, write code together, and run it in 11 languages.
 
-![Two people in a RunPad, with Python output on the right](docs/screenshot.png)
+![Two people in a RunPad, with Python output on the right](public/screenshot.png)
 
 ## Features
 
 - **Live editing.** Everyone sees each other's edits and cursors. People can type at the same moment, or while offline, and nothing is lost.
-- **Run code.** Python 3.14 and JavaScript, with an input box. Everyone in the pad sees the output and who ran it.
-- **No sign-up.** Each pad has its own link. Pads are saved in PostgreSQL.
+- **Run code** in Python, Java, JavaScript, TypeScript, C++, C, C#, Go, Rust, PHP and Ruby, with an input box, running time and readable errors. Everyone in the pad sees the output.
+- **Accounts.** Sign up with email and password, or with Google. No account is needed to write, run or share.
+- **Your files.** Name your pads and keep them in one list, where you can open, share and delete them.
+- **Starter code** for each language. Switching languages keeps the code of both.
 
 ## Run it
 
@@ -19,44 +21,53 @@ npm install
 npm run dev
 ```
 
-Open the address it prints, usually http://localhost:5173. Pads are kept in memory until you set a database: copy `.env.example` to `.env` and fill in `DATABASE_URL`. The table is created on first start.
+Open the address it prints, usually http://localhost:5173. Without a database, pads and accounts are kept in memory. To keep them, copy `.env.example` to `.env` and fill in `DATABASE_URL`. The tables are created on first start.
 
 ```sh
-npm test        # server tests, over real WebSocket connections
+npm test        # server and API tests, on an in-memory PostgreSQL
 npm run build   # type check and production build
-npm start       # serves the app and WebSockets on PORT (default 3000)
+npm start       # serves everything on PORT (default 3000)
 ```
 
 ## How it works
 
 ```
-Browser                                   Server
-CodeMirror editor <-> Yjs document <----> room per pad ----> PostgreSQL
-      |                          WebSocket
-      v
-sandboxed iframe > worker (Pyodide or JavaScript)
+Browser                                    Server
+CodeMirror editor <-> Yjs document <-----> room per pad ----> PostgreSQL
+      |                           WebSocket                      ^
+      |                                    accounts and files ---+
+      |                              HTTP
+      +--> sandboxed iframe > worker       Python, JavaScript, TypeScript, PHP
+      +--> Compiler Explorer (godbolt.org) Java, C, C++, C#, Go, Rust, Ruby
 ```
 
-**Editing** uses [Yjs](https://yjs.dev), a CRDT: every edit can be merged in any order and gives the same result everywhere, so the server never has to pick a winner. The server keeps one room per open pad, passes edits on, and saves at most every two seconds. A room is removed from memory once the last person has left and the pad is saved. If saving fails, the room stays and tries again.
+**Editing** uses [Yjs](https://yjs.dev), a CRDT: edits can be merged in any order and give the same result everywhere, so the server never has to pick a winner. The server keeps one room per open pad, passes edits on, and saves at most every two seconds. A room is removed from memory once the last person has left and the pad is saved. If saving fails, the room stays and tries again.
 
-**Running** happens on your own computer, never on the server. The code in a pad may be someone else's, so it runs in a worker inside a sandboxed iframe with its own empty origin. It can't read the page, its storage, or other pads. Python is [Pyodide](https://pyodide.org), which is CPython compiled to WebAssembly. Stop removes the iframe, which ends even an endless loop.
+**Running** never happens on this server. The code in a pad may be someone else's, so browser languages run in a worker inside a sandboxed iframe with its own empty origin. It can't read the page, its storage, or other pads. Stop removes the iframe, which ends even an endless loop. Python is [Pyodide](https://pyodide.org) and PHP is [php-wasm](https://github.com/seanmorris/php-wasm), both compiled to WebAssembly. Languages that need a real compiler are sent to [Compiler Explorer](https://godbolt.org), and the pad says so.
+
+**Accounts** store passwords as scrypt hashes. A login is a random token in an HttpOnly cookie, and the database only holds its hash. Ten wrong passwords for one email block it for 15 minutes. Google login uses the authorization code flow with state and PKCE.
 
 | File | What it does |
 | --- | --- |
 | `server/index.ts` | HTTP and WebSocket server, dead connection checks, clean shutdown |
 | `server/rooms.ts` | Syncing, saving and limits for each pad |
-| `server/store.ts` | PostgreSQL and in-memory storage |
+| `server/api.ts` | Routes for accounts and files |
+| `server/accounts.ts`, `server/google.ts` | Passwords, sessions and Google login |
+| `server/store.ts`, `server/database.ts` | SQL queries and tables |
 | `src/pad.ts` | The shared document in the browser |
-| `src/runner.ts` | The code sandbox, time limit and output limit |
+| `src/runner.ts`, `src/remote.ts` | The sandbox and the Compiler Explorer client |
+| `src/languages.ts` | The languages, their starter code and compiler versions |
 
 ## Limits
 
-- Anyone with a pad's link can read and edit it. Don't put secrets in one.
-- Code in the sandbox can still use the internet.
-- A run stops after 10 seconds or 100,000 characters of output. The last 20,000 characters are shared.
+- Anyone with a pad's link can read and edit it. Don't put secrets in one. Only its owner can delete it.
+- Browser languages stop after 10 seconds, the others after about 20. Output stops at 100,000 characters, or less on Compiler Explorer. The last 20,000 are shared.
+- Compiler Explorer is a free service without guarantees. If it is down, its seven languages can't run.
+- TypeScript types are removed, not checked.
+- JavaScript and TypeScript run in a browser, not in Node.js: use `readline()` for input. Code in the sandbox can still use the internet.
+- Email addresses are not verified, and there is no password reset yet.
 - A pad holds up to 20 people and 1 MB, including its edit history.
 - Rooms live in one server's memory, so run a single instance.
-- Python is downloaded from the jsDelivr CDN on first use.
 
 ## Deploy
 
@@ -65,4 +76,4 @@ RunPad needs a host that keeps a Node.js process running and supports WebSockets
 - Build: `npm install --include=dev && npm run build`
 - Start: `npm start`
 - Health check: `/healthz`
-- Environment: `DATABASE_URL`
+- Environment: `DATABASE_URL`, and optionally the Google settings in `.env.example`
