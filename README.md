@@ -73,6 +73,12 @@ CodeMirror editor <-> Yjs document <-----> room per pad ----> PostgreSQL
 
 RunPad needs a host that keeps a Node.js process running and supports WebSockets. Serverless hosts won't work.
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Krishnakr21/runpad)
+
+The button sets everything up from [render.yaml](render.yaml) and asks for `DATABASE_URL`, the connection string of a PostgreSQL database. On Render's free plan the app sleeps after 15 minutes without visitors, and the next visit takes about a minute to load.
+
+On another host, use:
+
 - Build: `npm install --include=dev && npm run build`
 - Start: `npm start`
 - Health check: `/healthz`

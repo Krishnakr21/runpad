@@ -1,0 +1,17 @@
+# Lets Render create the service from this file: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: runpad
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      # A PostgreSQL connection string. Render asks for it on the first deploy.
+      - key: DATABASE_URL
+        sync: false
